@@ -1,9 +1,10 @@
-const API_KEY = (process as any)?.env?.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY as string | undefined;
-
 export interface AutocompletePrediction {
-  placeId: string;
+  id: string; // composed from osm_type+osm_id
   primaryText: string;
   secondaryText?: string;
+  latitude: number;
+  longitude: number;
+  address: string;
 }
 
 export interface PlaceDetails {
@@ -14,61 +15,76 @@ export interface PlaceDetails {
   longitude: number;
 }
 
-function assertApiKey() {
-  if (!API_KEY) {
-    throw new Error('Missing EXPO_PUBLIC_GOOGLE_MAPS_API_KEY. See README for setup.');
-  }
+const NOMINATIM_BASE = 'https://nominatim.openstreetmap.org';
+
+function splitPrimarySecondary(displayName: string): { primary: string; secondary?: string } {
+  const parts = displayName.split(',').map((p) => p.trim());
+  const primary = parts[0] ?? displayName;
+  const secondary = parts.slice(1).join(', ');
+  return { primary, secondary: secondary || undefined };
 }
 
 export async function autocompletePlaces(query: string, opts?: { latitude?: number; longitude?: number }): Promise<AutocompletePrediction[]> {
-  assertApiKey();
   if (!query.trim()) return [];
   const params = new URLSearchParams({
-    input: query,
-    key: API_KEY!,
-    types: 'establishment|geocode',
+    q: query,
+    format: 'jsonv2',
+    addressdetails: '1',
+    limit: '10',
   });
+  // Optional: bias results around user location using a small viewbox
   if (opts?.latitude != null && opts?.longitude != null) {
-    params.append('location', `${opts.latitude},${opts.longitude}`);
-    params.append('radius', '50000');
+    const lat = opts.latitude;
+    const lon = opts.longitude;
+    const delta = 0.1; // ~11km
+    const viewbox = `${lon - delta},${lat - delta},${lon + delta},${lat + delta}`;
+    params.append('viewbox', viewbox);
+    params.append('bounded', '1');
   }
-  const url = `https://maps.googleapis.com/maps/api/place/autocomplete/json?${params.toString()}`;
-  const res = await fetch(url);
+  const url = `${NOMINATIM_BASE}/search?${params.toString()}`;
+  const res = await fetch(url, {
+    headers: {
+      // Nominatim usage policy recommends providing a valid Referer
+      // The browser will set Referer automatically; avoid custom UA headers in browser
+    } as any,
+  });
+  if (!res.ok) return [];
   const json = await res.json();
-  if (json.status !== 'OK' && json.status !== 'ZERO_RESULTS') {
-    console.warn('Places autocomplete error', json.status, json.error_message);
-    return [];
-  }
-  const predictions = (json.predictions ?? []).map((p: any) => ({
-    placeId: p.place_id,
-    primaryText: p.structured_formatting?.main_text ?? p.description,
-    secondaryText: p.structured_formatting?.secondary_text ?? undefined,
-  })) as AutocompletePrediction[];
+  const predictions: AutocompletePrediction[] = (json as any[]).map((i) => {
+    const { primary, secondary } = splitPrimarySecondary(i.display_name);
+    const osmType = String(i.osm_type || 'N').charAt(0).toUpperCase(); // N/W/R
+    return {
+      id: `${osmType}${i.osm_id}`,
+      primaryText: i.name || primary,
+      secondaryText: i.name ? i.display_name : secondary,
+      latitude: parseFloat(i.lat),
+      longitude: parseFloat(i.lon),
+      address: i.display_name,
+    } as AutocompletePrediction;
+  });
   return predictions;
 }
 
-export async function getPlaceDetails(placeId: string): Promise<PlaceDetails | null> {
-  assertApiKey();
-  const params = new URLSearchParams({
-    place_id: placeId,
-    key: API_KEY!,
-    fields: 'name,formatted_address,geometry',
-  });
-  const url = `https://maps.googleapis.com/maps/api/place/details/json?${params.toString()}`;
+export async function getPlaceDetails(id: string): Promise<PlaceDetails | null> {
+  // For Nominatim we already have lat/lon from search results. This function remains for API parity
+  // and attempts a lookup if needed.
+  const match = id.match(/^([NWR])(\d+)$/i);
+  if (!match) return null;
+  const type = match[1].toUpperCase();
+  const osmId = match[2];
+  const params = new URLSearchParams({ format: 'jsonv2', osm_ids: `${type}${osmId}` });
+  const url = `${NOMINATIM_BASE}/lookup?${params.toString()}`;
   const res = await fetch(url);
-  const json = await res.json();
-  if (json.status !== 'OK') {
-    console.warn('Place details error', json.status, json.error_message);
-    return null;
-  }
-  const r = json.result;
-  const loc = r.geometry?.location;
+  if (!res.ok) return null;
+  const arr = (await res.json()) as any[];
+  const i = arr[0];
+  if (!i) return null;
   return {
-    placeId,
-    name: r.name,
-    address: r.formatted_address,
-    latitude: loc?.lat,
-    longitude: loc?.lng,
+    placeId: id,
+    name: i.name || i.display_name,
+    address: i.display_name,
+    latitude: parseFloat(i.lat),
+    longitude: parseFloat(i.lon),
   } as PlaceDetails;
 }
 

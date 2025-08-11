@@ -1,15 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { View, Text, TextInput, Button, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { useAdventureStore } from '../store/useAdventureStore';
 import { Milestone } from '../types';
-import { autocompletePlaces, getPlaceDetails, AutocompletePrediction, formatDistance, haversineMeters } from '../services/places';
+import { autocompletePlaces, formatDistance, haversineMeters, AutocompletePrediction } from '../services/places';
 import { useCurrentLocation } from '../hooks/useCurrentLocation';
 
 export default function SearchScreen() {
   const addMilestone = useAdventureStore((s) => s.addMilestone);
   const setStartCurrent = useAdventureStore((s) => s.setStartCurrent);
   const setStartFromPlace = useAdventureStore((s) => s.setStartFromPlace);
-  const { coords, loading: locLoading } = useCurrentLocation();
+  const { coords, loading: locLoading, request: requestLocation } = useCurrentLocation({ requestOnMount: false });
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<AutocompletePrediction[]>([]);
@@ -25,33 +25,19 @@ export default function SearchScreen() {
     }
   };
 
-  const distances = useMemo(() => {
-    if (!coords) return {} as Record<string, number>;
-    const d: Record<string, number> = {};
-    for (const p of results) {
-      // Distance requires details (lat/lng). We approximate by skipping until user opens details.
-      // For a lightweight approach: we'll fetch details lazily when rendering list to compute distance.
-    }
-    return d;
-  }, [coords, results]);
-
   const addWithDuration = async (prediction: AutocompletePrediction, duration: number) => {
-    const details = await getPlaceDetails(prediction.placeId);
-    if (!details) return;
     const payload: Omit<Milestone, 'order' | 'completed'> = {
-      id: details.placeId,
-      name: details.name,
-      address: details.address,
-      coordinates: { latitude: details.latitude, longitude: details.longitude },
+      id: prediction.id,
+      name: prediction.primaryText,
+      address: prediction.address,
+      coordinates: { latitude: prediction.latitude, longitude: prediction.longitude },
       estimatedDuration: duration,
     };
     addMilestone(payload);
   };
 
   const setStartToPlace = async (prediction: AutocompletePrediction) => {
-    const details = await getPlaceDetails(prediction.placeId);
-    if (!details) return;
-    setStartFromPlace({ name: details.name, placeId: details.placeId, latitude: details.latitude, longitude: details.longitude });
+    setStartFromPlace({ name: prediction.primaryText, placeId: prediction.id, latitude: prediction.latitude, longitude: prediction.longitude });
   };
 
   return (
@@ -72,7 +58,10 @@ export default function SearchScreen() {
 
       <View style={[styles.row, { alignItems: 'center' }]}>
         <Text style={{ flex: 1 }}>Start location:</Text>
-        <Button title={locLoading ? 'Locating...' : 'Use current'} onPress={() => setStartCurrent(coords ?? null)} />
+        <Button title={locLoading ? 'Locating...' : (coords ? 'Use current' : 'Get location')} onPress={async () => {
+          const c = coords ?? (await requestLocation());
+          setStartCurrent(c ?? null);
+        }} />
       </View>
 
       {searching ? (
@@ -81,7 +70,7 @@ export default function SearchScreen() {
         <FlatList
           style={{ marginTop: 12 }}
           data={results}
-          keyExtractor={(i) => i.placeId}
+          keyExtractor={(i) => i.id}
           renderItem={({ item }) => (
             <PredictionRow
               item={item}
@@ -97,20 +86,7 @@ export default function SearchScreen() {
 }
 
 function PredictionRow({ item, userCoords, onAdd, onSetStart }: { item: AutocompletePrediction; userCoords: { latitude: number; longitude: number } | null; onAdd: (duration: number) => void; onSetStart: () => void; }) {
-  const [distance, setDistance] = useState<string>('—');
-  React.useEffect(() => {
-    let active = true;
-    (async () => {
-      if (!userCoords) return;
-      const d = await getPlaceDetails(item.placeId);
-      if (!d) return;
-      const meters = haversineMeters(userCoords, { latitude: d.latitude, longitude: d.longitude });
-      if (active) setDistance(formatDistance(meters));
-    })();
-    return () => {
-      active = false;
-    };
-  }, [item.placeId, userCoords]);
+  const distance = userCoords ? formatDistance(haversineMeters(userCoords, { latitude: item.latitude, longitude: item.longitude })) : '—';
 
   return (
     <View style={styles.prediction}>
