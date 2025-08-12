@@ -1,3 +1,5 @@
+const API_KEY = (process as any)?.env?.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY as string | undefined;
+
 export interface AutocompletePrediction {
   id: string; // composed from osm_type+osm_id
   primaryText: string;
@@ -85,6 +87,28 @@ export async function getPlaceDetails(id: string): Promise<PlaceDetails | null> 
     address: i.display_name,
     latitude: parseFloat(i.lat),
     longitude: parseFloat(i.lon),
+  } as PlaceDetails;
+}
+
+export async function reverseGeocode(latitude: number, longitude: number): Promise<PlaceDetails | null> {
+  const params = new URLSearchParams({
+    lat: latitude.toString(),
+    lon: longitude.toString(),
+    format: 'jsonv2',
+    addressdetails: '1',
+  });
+  const url = `${NOMINATIM_BASE}/reverse?${params.toString()}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data) return null;
+  
+  return {
+    placeId: `reverse_${Date.now()}`,
+    name: data.name || data.display_name.split(',')[0] || 'Unknown Location',
+    address: data.display_name,
+    latitude: parseFloat(data.lat),
+    longitude: parseFloat(data.lon),
   } as PlaceDetails;
 }
 

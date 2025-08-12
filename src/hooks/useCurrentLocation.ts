@@ -14,17 +14,34 @@ export function useCurrentLocation(options?: { requestOnMount?: boolean }) {
     try {
       setLoading(true);
       setError(null);
+      console.log('Requesting location permission...');
+      
       const { status } = await Location.requestForegroundPermissionsAsync();
+      console.log('Location permission status:', status);
+      
       if (status !== 'granted') {
-        setError('Permission denied');
+        const errorMsg = 'Location permission denied. Please enable location access in your device settings.';
+        console.warn(errorMsg);
+        setError(errorMsg);
         return null;
       }
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const next = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+      
+      console.log('Getting current position...');
+      const position = await Location.getCurrentPositionAsync({ 
+        accuracy: Location.Accuracy.Balanced,
+      });
+      
+      const next = { 
+        latitude: position.coords.latitude, 
+        longitude: position.coords.longitude 
+      };
+      console.log('Location obtained:', next);
       setCoords(next);
       return next;
     } catch (e: any) {
-      setError(e?.message ?? 'Failed to get location');
+      const errorMsg = e?.message ?? 'Failed to get location';
+      console.error('Location error:', e);
+      setError(errorMsg);
       return null;
     } finally {
       setLoading(false);
@@ -32,7 +49,11 @@ export function useCurrentLocation(options?: { requestOnMount?: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (!shouldRequestOnMount) return;
+    if (!shouldRequestOnMount) {
+      console.log('Skipping auto location request on web');
+      return;
+    }
+    console.log('Auto-requesting location on mount');
     // Fire and forget; don't await so it doesn't block UI
     request();
   }, [request, shouldRequestOnMount]);
